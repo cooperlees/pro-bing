@@ -698,18 +698,17 @@ func TestProcessPacket_IgnoresDuplicateSequence(t *testing.T) {
 
 type testPacketConn struct{}
 
-func (c testPacketConn) Close() error                      { return nil }
-func (c testPacketConn) ICMPRequestType() icmp.Type        { return ipv4.ICMPTypeEcho }
-func (c testPacketConn) SetFlagTTL() error                 { return nil }
-func (c testPacketConn) SetReadDeadline(_ time.Time) error { return nil }
-func (c testPacketConn) SetTTL(_ int)                      {}
-func (c testPacketConn) SetMark(_ uint) error              { return nil }
-func (c testPacketConn) SetDoNotFragment() error           { return nil }
-func (c testPacketConn) SetBroadcastFlag() error           { return nil }
-func (c testPacketConn) InstallICMPIDFilter(_ int) error   { return nil }
-func (c testPacketConn) SetIfIndex(_ int)                  {}
-func (c testPacketConn) SetSource(_ net.IP)                {}
-func (c testPacketConn) SetTrafficClass(uint8) error       { return nil }
+func (c testPacketConn) Close() error                    { return nil }
+func (c testPacketConn) ICMPRequestType() icmp.Type      { return ipv4.ICMPTypeEcho }
+func (c testPacketConn) SetFlagTTL() error               { return nil }
+func (c testPacketConn) SetTTL(_ int)                    {}
+func (c testPacketConn) SetMark(_ uint) error            { return nil }
+func (c testPacketConn) SetDoNotFragment() error         { return nil }
+func (c testPacketConn) SetBroadcastFlag() error         { return nil }
+func (c testPacketConn) InstallICMPIDFilter(_ int) error { return nil }
+func (c testPacketConn) SetIfIndex(_ int)                {}
+func (c testPacketConn) SetSource(_ net.IP)              {}
+func (c testPacketConn) SetTrafficClass(uint8) error     { return nil }
 
 func (c testPacketConn) ReadFrom(_ []byte) (n int, ttl int, src net.Addr, err error) {
 	return 0, 0, testAddr, nil
