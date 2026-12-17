@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"sync"
@@ -698,17 +699,18 @@ func TestProcessPacket_IgnoresDuplicateSequence(t *testing.T) {
 
 type testPacketConn struct{}
 
-func (c testPacketConn) Close() error                    { return nil }
-func (c testPacketConn) ICMPRequestType() icmp.Type      { return ipv4.ICMPTypeEcho }
-func (c testPacketConn) SetFlagTTL() error               { return nil }
-func (c testPacketConn) SetTTL(_ int)                    {}
-func (c testPacketConn) SetMark(_ uint) error            { return nil }
-func (c testPacketConn) SetDoNotFragment() error         { return nil }
-func (c testPacketConn) SetBroadcastFlag() error         { return nil }
-func (c testPacketConn) InstallICMPIDFilter(_ int) error { return nil }
-func (c testPacketConn) SetIfIndex(_ int)                {}
-func (c testPacketConn) SetSource(_ net.IP)              {}
-func (c testPacketConn) SetTrafficClass(uint8) error     { return nil }
+func (c testPacketConn) Close() error                      { return nil }
+func (c testPacketConn) ICMPRequestType() icmp.Type        { return ipv4.ICMPTypeEcho }
+func (c testPacketConn) SetFlagTTL() error                 { return nil }
+func (c testPacketConn) SetReadDeadline(_ time.Time) error { return nil }
+func (c testPacketConn) SetTTL(_ int)                      {}
+func (c testPacketConn) SetMark(_ uint) error              { return nil }
+func (c testPacketConn) SetDoNotFragment() error           { return nil }
+func (c testPacketConn) SetBroadcastFlag() error           { return nil }
+func (c testPacketConn) InstallICMPIDFilter(_ int) error   { return nil }
+func (c testPacketConn) SetIfIndex(_ int)                  {}
+func (c testPacketConn) SetSource(_ net.IP)                {}
+func (c testPacketConn) SetTrafficClass(uint8) error       { return nil }
 
 func (c testPacketConn) ReadFrom(_ []byte) (n int, ttl int, src net.Addr, err error) {
 	return 0, 0, testAddr, nil
@@ -910,41 +912,62 @@ func TestRunStatisticsConcurrent(t *testing.T) {
 	AssertNoError(t, err)
 }
 
-// blockingPacketConn blocks in ReadFrom until Close is called, like a real
-// ICMP socket with no traffic.
+// blockingPacketConn blocks in ReadFrom until a read deadline is set or the
+// conn is closed, like a real ICMP socket with no traffic.
 type blockingPacketConn struct {
 	testPacketConn
-	closed   chan struct{}
-	closeOne sync.Once
+	unblock     chan struct{}
+	unblockOnce sync.Once
+	closed      atomic.Bool
 }
 
 func newBlockingPacketConn() *blockingPacketConn {
-	return &blockingPacketConn{closed: make(chan struct{})}
+	return &blockingPacketConn{unblock: make(chan struct{})}
+}
+
+func (c *blockingPacketConn) release() {
+	c.unblockOnce.Do(func() { close(c.unblock) })
+}
+
+func (c *blockingPacketConn) SetReadDeadline(_ time.Time) error {
+	c.release()
+	return nil
 }
 
 func (c *blockingPacketConn) Close() error {
-	c.closeOne.Do(func() { close(c.closed) })
+	c.closed.Store(true)
+	c.release()
 	return nil
 }
 
 func (c *blockingPacketConn) ReadFrom(_ []byte) (int, int, net.Addr, error) {
-	<-c.closed
-	return 0, 0, testAddr, errors.New("use of closed network connection")
+	<-c.unblock
+	return 0, 0, testAddr, &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}
+}
+
+func (c *blockingPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) {
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	return len(b), nil
 }
 
 // TestStopUnblocksRecvICMP verifies Stop returns promptly even when no
-// packets arrive, without recvICMP polling on a read deadline, and that the
-// resulting closed-connection read is not reported via OnRecvError.
+// packets arrive, without recvICMP polling on a read deadline, that the
+// resulting deadline-exceeded read is not reported via OnRecvError, and that
+// run does not close the conn underneath a concurrent sendICMP.
 func TestStopUnblocksRecvICMP(t *testing.T) {
 	pinger := New("127.0.0.1")
 	pinger.Interval = time.Hour
 	AssertNoError(t, pinger.Resolve())
 
-	var recvErrs atomic.Int32
+	var recvErrs, sendErrs atomic.Int32
 	pinger.OnRecvError = func(error) { recvErrs.Add(1) }
+	pinger.OnSendError = func(*Packet, error) { sendErrs.Add(1) }
 
+	conn := newBlockingPacketConn()
 	done := make(chan error, 1)
-	go func() { done <- pinger.run(context.Background(), newBlockingPacketConn()) }()
+	go func() { done <- pinger.run(context.Background(), conn) }()
 
 	// Give recvICMP time to block in ReadFrom.
 	time.Sleep(100 * time.Millisecond)
@@ -957,4 +980,6 @@ func TestStopUnblocksRecvICMP(t *testing.T) {
 		t.Fatal("run did not return after Stop")
 	}
 	AssertTrue(t, recvErrs.Load() == 0)
+	AssertTrue(t, sendErrs.Load() == 0)
+	AssertFalse(t, conn.closed.Load())
 }

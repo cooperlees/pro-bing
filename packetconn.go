@@ -16,6 +16,7 @@ package probing
 import (
 	"net"
 	"runtime"
+	"time"
 
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
@@ -27,6 +28,7 @@ type packetConn interface {
 	ICMPRequestType() icmp.Type
 	ReadFrom(b []byte) (n int, ttl int, src net.Addr, err error)
 	SetFlagTTL() error
+	SetReadDeadline(t time.Time) error
 	WriteTo(b []byte, dst net.Addr) (int, error)
 	SetTTL(ttl int)
 	SetMark(m uint) error
@@ -59,6 +61,10 @@ func (c *icmpConn) SetIfIndex(ifIndex int) {
 
 func (c *icmpConn) SetSource(source net.IP) {
 	c.source = source
+}
+
+func (c *icmpConn) SetReadDeadline(t time.Time) error {
+	return c.c.SetReadDeadline(t)
 }
 
 type icmpv4Conn struct {
