@@ -910,3 +910,52 @@ func TestRunStatisticsConcurrent(t *testing.T) {
 	err := p.Run()
 	AssertNoError(t, err)
 }
+
+// blockingPacketConn blocks in ReadFrom until Close is called, like a real
+// ICMP socket with no traffic.
+type blockingPacketConn struct {
+	testPacketConn
+	closed   chan struct{}
+	closeOne sync.Once
+}
+
+func newBlockingPacketConn() *blockingPacketConn {
+	return &blockingPacketConn{closed: make(chan struct{})}
+}
+
+func (c *blockingPacketConn) Close() error {
+	c.closeOne.Do(func() { close(c.closed) })
+	return nil
+}
+
+func (c *blockingPacketConn) ReadFrom(_ []byte) (int, int, net.Addr, error) {
+	<-c.closed
+	return 0, 0, testAddr, errors.New("use of closed network connection")
+}
+
+// TestStopUnblocksRecvICMP verifies Stop returns promptly even when no
+// packets arrive, without recvICMP polling on a read deadline, and that the
+// resulting closed-connection read is not reported via OnRecvError.
+func TestStopUnblocksRecvICMP(t *testing.T) {
+	pinger := New("127.0.0.1")
+	pinger.Interval = time.Hour
+	AssertNoError(t, pinger.Resolve())
+
+	var recvErrs atomic.Int32
+	pinger.OnRecvError = func(error) { recvErrs.Add(1) }
+
+	done := make(chan error, 1)
+	go func() { done <- pinger.run(context.Background(), newBlockingPacketConn()) }()
+
+	// Give recvICMP time to block in ReadFrom.
+	time.Sleep(100 * time.Millisecond)
+	pinger.Stop()
+
+	select {
+	case err := <-done:
+		AssertNoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not return after Stop")
+	}
+	AssertTrue(t, recvErrs.Load() == 0)
+}
